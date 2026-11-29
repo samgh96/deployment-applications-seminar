@@ -1,0 +1,34 @@
+services:
+  redis:
+    image: redis:8.8.4-trixie
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .            # Dockerfile from `mix phx.gen.release --docker`
+    ports:
+      - "4000:4000"
+    environment:
+      # bin/server already sets this; it's repeated here so overriding the
+      # container command (e.g. `bin/leaderboard start`) still serves HTTP.
+      PHX_SERVER: "true"
+      PHX_HOST: localhost
+      PORT: "4000"
+      # Inside the compose network Redis is reached by its service name,
+      # not localhost.
+      REDIS_URL: redis://redis:6379
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?run `export SECRET_KEY_BASE=$(mix phx.gen.secret)` first}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis-data:
