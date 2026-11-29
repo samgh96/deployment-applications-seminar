@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: leaderboard
+
+resources:
+  - namespace.yaml
+  - app.yaml
+  - redis.yaml
+  - network-policies.yaml
+
+# Non-secret settings. Overlays merge in environment values (PHX_HOST).
+# The generated name gets a content hash, so changing a value rolls the pods.
+configMapGenerator:
+  - name: leaderboard-config
+    literals:
+      - PHX_SERVER=true
+      - PORT=4000
+      - PHX_HOST=localhost
+      - PHX_SCHEME=http
+      - PHX_URL_PORT=80
+      - DNS_CLUSTER_QUERY=leaderboard-headless.leaderboard.svc.cluster.local
+      - RELEASE_DISTRIBUTION=name
+      - RELEASE_TMP=/tmp
+
+# The secret "leaderboard-secrets" (SECRET_KEY_BASE, RELEASE_COOKIE,
+# REDIS_PASSWORD) is created outside of git by scripts/deploy_azure.sh.
+
+images:
+  - name: leaderboard
+    newTag: latest
