@@ -45,17 +45,6 @@ resource "azurerm_subnet" "aks" {
   address_prefixes     = [var.aks_subnet_prefix]
 }
 
-# Fixed outbound IP for the cluster. Azure Cache for Redis has no private
-# endpoint (to save its hourly cost), so its firewall admits only this IP.
-resource "azurerm_public_ip" "egress" {
-  name                = "pip-egress-${local.name}"
-  location            = azurerm_resource_group.main.location
-  resource_group_name = azurerm_resource_group.main.name
-  allocation_method   = "Static"
-  sku                 = "Standard"
-  tags                = local.tags
-}
-
 # ---------------------------------------------------------------- Registry
 
 resource "azurerm_container_registry" "main" {
@@ -81,13 +70,6 @@ resource "azurerm_user_assigned_identity" "aks" {
 
 resource "azurerm_role_assignment" "aks_network" {
   scope                = azurerm_virtual_network.main.id
-  role_definition_name = "Network Contributor"
-  principal_id         = azurerm_user_assigned_identity.aks.principal_id
-}
-
-# The cluster attaches the egress IP to its load balancer.
-resource "azurerm_role_assignment" "aks_egress_ip" {
-  scope                = azurerm_public_ip.egress.id
   role_definition_name = "Network Contributor"
   principal_id         = azurerm_user_assigned_identity.aks.principal_id
 }
@@ -140,10 +122,6 @@ resource "azurerm_kubernetes_cluster" "main" {
     pod_cidr            = "192.168.0.0/16"
     service_cidr        = "10.0.0.0/16"
     dns_service_ip      = "10.0.0.10"
-
-    load_balancer_profile {
-      outbound_ip_address_ids = [azurerm_public_ip.egress.id]
-    }
   }
 
   # No Container Insights / Log Analytics: log ingestion is billed per GB.
@@ -151,10 +129,7 @@ resource "azurerm_kubernetes_cluster" "main" {
 
   tags = local.tags
 
-  depends_on = [
-    azurerm_role_assignment.aks_network,
-    azurerm_role_assignment.aks_egress_ip,
-  ]
+  depends_on = [azurerm_role_assignment.aks_network]
 }
 
 # Let the nodes pull images from the registry without credentials.
@@ -167,54 +142,36 @@ resource "azurerm_role_assignment" "acr_pull" {
 
 # ---------------------------------------------------------------- Redis
 #
-# Azure Cache for Redis holds the leaderboards (sorted sets) and carries the
-# Pub/Sub messages that fan score updates out to every app replica.
+# Azure Managed Redis holds the leaderboards (sorted sets) and carries the
+# Pub/Sub messages that fan score updates out to every app replica. (Azure
+# Cache for Redis is retiring and no longer accepts new caches.)
 #
-# Basic C0 by default: the cheapest cache (250 MB, single node, no SLA, no
-# persistence). It uses the public endpoint, TLS only (port 6380) and the
-# access key, and its firewall admits only the cluster's egress IP plus
-# var.redis_extra_allowed_ips. (A private endpoint would keep it off the
-# internet entirely, but costs more than the C0 cache itself.)
+# Balanced_B0 without high availability by default: the smallest, cheapest
+# size (single node, no SLA, no persistence). It uses its public endpoint,
+# TLS only, and the access key. Managed Redis has no IP firewall, so the key
+# is the only protection; a private endpoint would keep it off the internet
+# but costs extra.
 
-resource "azurerm_redis_cache" "main" {
+resource "azurerm_managed_redis" "main" {
   name                = "redis-${local.name}-${local.suffix}"
   location            = azurerm_resource_group.main.location
   resource_group_name = azurerm_resource_group.main.name
 
-  sku_name = var.redis_sku_name
-  family   = var.redis_sku_name == "Premium" ? "P" : "C"
-  capacity = var.redis_capacity
+  sku_name                  = var.redis_sku_name
+  high_availability_enabled = var.redis_high_availability
+  public_network_access     = "Enabled"
 
-  # "6" is Redis 6.0 (no `ZRANGE … REV`; the app uses ZREVRANGE instead).
-  redis_version                 = "6"
-  minimum_tls_version           = "1.2"
-  non_ssl_port_enabled          = false
-  public_network_access_enabled = true
-
-  redis_configuration {
+  default_database {
+    # Entra ID auth is the default; the app authenticates with the key.
+    access_keys_authentication_enabled = true
+    client_protocol                    = "Encrypted"
+    # One endpoint that behaves like a single Redis (no cluster client
+    # needed); MULTI/EXEC works because each one touches a single key.
+    clustering_policy = "EnterpriseCluster"
     # Leaderboards are the source of truth, not a cache: never evict keys.
     # When memory runs out writes fail (the API returns 503) instead.
-    maxmemory_policy = "noeviction"
+    eviction_policy = "NoEviction"
   }
 
   tags = local.tags
-}
-
-# With at least one rule, the cache rejects every other client IP.
-resource "azurerm_redis_firewall_rule" "aks" {
-  name                = "aks_egress"
-  redis_cache_name    = azurerm_redis_cache.main.name
-  resource_group_name = azurerm_resource_group.main.name
-  start_ip            = azurerm_public_ip.egress.ip_address
-  end_ip              = azurerm_public_ip.egress.ip_address
-}
-
-resource "azurerm_redis_firewall_rule" "extra" {
-  for_each = toset(var.redis_extra_allowed_ips)
-
-  name                = "extra_${replace(each.value, ".", "_")}"
-  redis_cache_name    = azurerm_redis_cache.main.name
-  resource_group_name = azurerm_resource_group.main.name
-  start_ip            = each.value
-  end_ip              = each.value
 }

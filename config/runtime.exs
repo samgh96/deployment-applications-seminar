@@ -3,8 +3,8 @@ import Config
 # Environment (the same in every environment, including the release):
 #
 #   PORT             HTTP port (default 4000)
-#   REDIS_URL        redis://host:6379/0, or rediss://host:6380/0 for TLS
-#                    (Azure Cache for Redis only accepts TLS, on port 6380)
+#   REDIS_URL        redis://host:6379/0, or rediss://host:10000 for TLS
+#                    (Azure Managed Redis only accepts TLS, on port 10000)
 #   REDIS_PASSWORD   Overrides any password in REDIS_URL (Azure access key)
 #   ALLOWED_ORIGINS  Comma-separated origins allowed to open the WebSocket,
 #                    e.g. http://leaderboard.example.com (default: any)

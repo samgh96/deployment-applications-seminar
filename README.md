@@ -8,13 +8,13 @@ and pushes every change to connected clients over Phoenix Channels.
   every replica sees every update without Erlang clustering.
 - **Web UI** (`web/`): React, built with Vite into `priv/static` and served
   by Phoenix. It talks to the channel with the official `phoenix` npm client.
-- **Redis**: Azure Cache for Redis in production (`deploy/terraform`), and a
-  local Redis 6.0 container in development.
+- **Redis**: Azure Managed Redis in production (`deploy/terraform`), and a
+  local Redis 7.4 container in development.
 
 ## Run it
 
 ```bash
-docker compose up -d redis    # Redis 6.0 on localhost:6379
+docker compose up -d redis    # Redis 7.4 on localhost:6379
 mix setup                     # mix deps.get + npm install
 mix phx.server                # API + channels on :4000
 npm run dev                   # in a second terminal: UI with hot reload on http://localhost:5173
@@ -29,7 +29,7 @@ Environment variables (read at runtime by `config/runtime.exs`):
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `4000` | HTTP port (prod; dev uses 4000, test 4002) |
-| `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or, for TLS, `rediss://host:6380/0` |
+| `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or, for TLS, `rediss://host:10000` |
 | `REDIS_PASSWORD` | – | Overrides the password in `REDIS_URL` (the Azure access key) |
 | `ALLOWED_ORIGINS` | any | Comma-separated origins allowed to open the socket |
 | `PHX_SERVER` | – | Starts the HTTP listener in a release (`bin/server` sets it) |
@@ -127,8 +127,9 @@ idle connections from being cut by the Azure load balancer.
   (`RELEASE_DISTRIBUTION=none`), no EPMD and no cookie.
 - **Scores** are integers within ±2^53 because Redis stores sorted-set
   scores as doubles. Ties are ordered by player name (Redis's rule).
-- **Redis 6.0 compatible**: Azure Cache for Redis runs Redis 6.0, so the app
-  avoids 6.2+ commands such as `ZRANGE … REV`.
+- **Any Redis version**: reads use `ZREVRANGE` rather than `ZRANGE … REV`
+  (6.2+), and each `MULTI/EXEC` touches a single key, so it also works with
+  Azure Managed Redis's clustered endpoint.
 
 ## Deploy to Azure
 
@@ -140,19 +141,20 @@ Azure for Students subscription:
   replicas share the node. No Container Insights / Log Analytics, since logs
   are billed per GB (`kubectl logs` still works).
 - **ACR** Basic.
-- **Azure Cache for Redis** Basic C0 (250 MB, single node, no SLA, no
-  persistence) on Redis 6.0, TLS only (port 6380, TLS ≥ 1.2) and
-  `maxmemory-policy noeviction`, so leaderboards are never evicted.
-- **No private endpoint** (it would cost more than the C0 cache). Redis uses
-  its public endpoint, but its firewall admits only the cluster's fixed egress
-  IP (`terraform output egress_ip`). Add your own IP to
-  `redis_extra_allowed_ips` to reach it with `redis-cli`.
+- **Azure Managed Redis** `Balanced_B0` without high availability (the
+  smallest size: single node, no SLA, no persistence), TLS only on port
+  10000, eviction off so leaderboards are never evicted. Azure Cache for
+  Redis is retiring and no longer accepts new caches.
+- **No private endpoint** (it costs extra). Redis uses its public endpoint,
+  and Managed Redis has no IP firewall, so the access key (stored only in
+  Terraform state and the `leaderboard-secrets` Secret) is its only
+  protection. Treat it like a password.
 - **Region** `spaincentral`: Azure for Students only allows a few regions
   (`az policy assignment list` shows them), and `westeurope` isn't one.
 
 Everything is a variable. For a sturdier setup, raise `node_vm_size`,
-`node_count`, `redis_sku_name` (`Standard` adds a replica) and
-`redis_capacity`.
+`node_count`, `redis_sku_name` (e.g. `Balanced_B1`) and
+`redis_high_availability`.
 
 ```bash
 cd deploy/terraform
@@ -164,7 +166,7 @@ cd ../..
 
 `scripts/deploy_azure.sh` builds the image in ACR and stores the Redis access
 key in the `leaderboard-secrets` Secret (`REDIS_PASSWORD`). It then writes a
-kustomize overlay that sets `REDIS_URL` (`rediss://<cache>:6380/0`) and
+kustomize overlay that sets `REDIS_URL` (`rediss://<cache>:10000`) and
 `ALLOWED_ORIGINS`, and applies it.
 
 The cluster credentials are written to `deploy/kubeconfig` (git-ignored, or
@@ -187,16 +189,13 @@ kubectl -n leaderboard delete statefulset/redis service/redis service/leaderboar
 
 Notes:
 
-- **Durability**: the Basic cache has no replica and no persistence, so a
-  restart or patch of the cache loses the scores. Standard adds a replica;
-  Premium adds RDB/AOF persistence.
+- **Durability**: without high availability the cache has no replica and
+  no persistence, so maintenance on it can lose the scores.
+  `redis_high_availability = true` adds a replica.
 - **Cost**: the node, the Redis cache, the load balancer (billed per rule)
-  and two public IPs account for most of the bill. `az aks stop -g <rg> -n
+  and its public IPs account for most of the bill. `az aks stop -g <rg> -n
   <cluster>` stops paying for the node between sessions, and
   `terraform destroy` removes everything.
-- **Retirement**: Microsoft has announced the retirement of Azure Cache for
-  Redis in favour of Azure Managed Redis (`azurerm_managed_redis`). The app
-  works unchanged with either, since both expose a TLS Redis endpoint.
 
 ## Going further
 

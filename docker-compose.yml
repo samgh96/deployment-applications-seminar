@@ -1,8 +1,8 @@
-# Local development. Azure Cache for Redis runs Redis 6.0, so the same
-# version is used here to catch any command it doesn't support.
+# Local development. Azure Managed Redis runs Redis 7.4, so the same
+# version is used here.
 services:
   redis:
-    image: redis:6.0-alpine
+    image: redis:7.4-alpine
     ports:
       - "6379:6379"
     command: ["redis-server", "--appendonly", "yes"]

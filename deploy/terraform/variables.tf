@@ -86,26 +86,15 @@ variable "aks_subnet_prefix" {
 }
 
 variable "redis_sku_name" {
-  description = "Azure Cache for Redis tier: Basic (single node, no SLA), Standard (primary/replica) or Premium (zones, persistence)."
+  description = "Azure Managed Redis size, e.g. Balanced_B0 (the smallest), Balanced_B1, MemoryOptimized_M10."
   type        = string
-  default     = "Basic"
-
-  validation {
-    condition     = contains(["Basic", "Standard", "Premium"], var.redis_sku_name)
-    error_message = "redis_sku_name must be Basic, Standard or Premium."
-  }
+  default     = "Balanced_B0"
 }
 
-variable "redis_capacity" {
-  description = "Cache size within the tier: 0-6 for Basic/Standard (C0 = 250 MB, C1 = 1 GB, ...), 1-5 for Premium (P1 = 6 GB, ...)."
-  type        = number
-  default     = 0
-}
-
-variable "redis_extra_allowed_ips" {
-  description = "Extra public IPs allowed through the Redis firewall besides the cluster (e.g. your own, for redis-cli debugging)."
-  type        = list(string)
-  default     = []
+variable "redis_high_availability" {
+  description = "Replicate the cache across two nodes (roughly doubles its price)."
+  type        = bool
+  default     = false
 }
 
 variable "tags" {

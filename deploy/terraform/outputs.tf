@@ -29,21 +29,16 @@ output "get_credentials_command" {
 }
 
 output "redis_hostname" {
-  value = azurerm_redis_cache.main.hostname
+  value = azurerm_managed_redis.main.hostname
 }
 
 output "redis_url" {
-  description = "REDIS_URL for the app (TLS, database 0). The password is passed separately as REDIS_PASSWORD."
-  value       = "rediss://${azurerm_redis_cache.main.hostname}:${azurerm_redis_cache.main.ssl_port}/0"
+  description = "REDIS_URL for the app (TLS). The password is passed separately as REDIS_PASSWORD."
+  value       = "rediss://${azurerm_managed_redis.main.hostname}:${azurerm_managed_redis.main.default_database[0].port}"
 }
 
 output "redis_password" {
-  description = "Primary access key of the Azure Cache for Redis instance."
-  value       = azurerm_redis_cache.main.primary_access_key
+  description = "Primary access key of the Azure Managed Redis database."
+  value       = azurerm_managed_redis.main.default_database[0].primary_access_key
   sensitive   = true
-}
-
-output "egress_ip" {
-  description = "Fixed outbound IP of the cluster; the only client IP the Redis firewall admits by default."
-  value       = azurerm_public_ip.egress.ip_address
 }

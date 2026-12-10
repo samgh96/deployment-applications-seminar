@@ -57,7 +57,7 @@ RUN mix release
 # ---------------------------------------------------------------- Runtime
 FROM ${RUNNER_IMAGE} AS final
 
-# ca-certificates: Redix verifies the Azure Cache for Redis TLS certificate
+# ca-certificates: Redix verifies the Azure Managed Redis TLS certificate
 # against the system CA store.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libstdc++6 openssl libncurses6 locales ca-certificates \

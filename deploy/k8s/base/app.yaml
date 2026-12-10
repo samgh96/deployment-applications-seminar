@@ -58,7 +58,7 @@ spec:
             - configMapRef:
                 name: leaderboard-config
           env:
-            # Access key of Azure Cache for Redis. REDIS_URL (the cache's
+            # Access key of Azure Managed Redis. REDIS_URL (the cache's
             # rediss:// address) comes from the config map.
             - name: REDIS_PASSWORD
               valueFrom:

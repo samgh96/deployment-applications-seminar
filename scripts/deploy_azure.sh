@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build the image in ACR and deploy the app to the AKS cluster created by
-# deploy/terraform (which also creates the Azure Cache for Redis instance).
+# deploy/terraform (which also creates the Azure Managed Redis instance).
 # Run from anywhere after `terraform apply`.
 #
 #   ./scripts/deploy_azure.sh              # tag = git short SHA (or timestamp)

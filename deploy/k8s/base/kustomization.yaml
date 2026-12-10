@@ -17,7 +17,7 @@ configMapGenerator:
       - PORT=4000
       - REDIS_URL=redis://localhost:6379/0
 
-# Redis is Azure Cache for Redis, created by deploy/terraform. The secret
+# Redis is Azure Managed Redis, created by deploy/terraform. The secret
 # "leaderboard-secrets" (REDIS_PASSWORD, its access key) is created outside
 # of git by scripts/deploy_azure.sh.
 

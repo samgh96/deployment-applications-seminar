@@ -47,8 +47,8 @@ defmodule Leaderboard.Board do
          key = key(board),
          {:ok, [flat, total]} <-
            pipeline([
-             # ZREVRANGE rather than `ZRANGE … REV`: Azure Cache for Redis
-             # runs Redis 6.0, and the REV flag only arrived in 6.2.
+             # ZREVRANGE rather than `ZRANGE … REV` (6.2+), so any Redis
+             # version works.
              ["ZREVRANGE", key, offset, offset + limit - 1, "WITHSCORES"],
              ["ZCARD", key]
            ]) do
