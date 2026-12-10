@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 #
-# Build the image in ACR and deploy the app to the AKS cluster created by
+# Build the image, push it to ACR and deploy the app to the AKS cluster created by
 # deploy/terraform (which also creates the Azure Managed Redis instance).
 # Run from anywhere after `terraform apply`.
 #
 #   ./scripts/deploy_azure.sh              # tag = git short SHA (or timestamp)
 #   TAG=v1.2.0 ./scripts/deploy_azure.sh
+#   BUILD=acr ./scripts/deploy_azure.sh    # build in Azure with ACR Tasks
 #
-# Requires: az (logged in), terraform, kubectl (all in `nix develop`).
+# Requires: az (logged in), terraform, kubectl (all in `nix develop`), and
+# docker or podman for the default local build (override with
+# CONTAINER_ENGINE). ACR Tasks (`az acr build`) are not allowed on some
+# subscriptions, e.g. Azure for Students, so the image is built locally and
+# pushed by default.
 #
 # Cluster credentials go to their own file, deploy/kubeconfig (git-ignored;
 # override with KUBECONFIG_FILE), and are never merged into ~/.kube/config.
@@ -23,10 +28,20 @@ KUBECONFIG_FILE="${KUBECONFIG_FILE:-$ROOT/deploy/kubeconfig}"
 # Every kubectl call below uses only this file.
 export KUBECONFIG="$KUBECONFIG_FILE"
 TAG="${TAG:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
+BUILD="${BUILD:-local}"
 
 for cmd in az terraform kubectl; do
   command -v "$cmd" >/dev/null || { echo "error: '$cmd' is required" >&2; exit 1; }
 done
+
+case "$BUILD" in
+  local)
+    ENGINE="${CONTAINER_ENGINE:-$(command -v docker || command -v podman || true)}"
+    [ -n "$ENGINE" ] || { echo "error: docker or podman is required (or use BUILD=acr)" >&2; exit 1; }
+    ;;
+  acr) ;;
+  *) echo "error: BUILD must be 'local' or 'acr'" >&2; exit 1 ;;
+esac
 
 tf() { terraform -chdir="$TF_DIR" output -raw "$1"; }
 
@@ -42,8 +57,21 @@ echo "==> Cluster credentials ($AKS) -> $KUBECONFIG_FILE"
 az aks get-credentials -g "$RG" -n "$AKS" --file "$KUBECONFIG_FILE" --overwrite-existing >/dev/null
 chmod 600 "$KUBECONFIG_FILE"
 
-echo "==> Building leaderboard:$TAG in $ACR (remote build, linux/amd64)"
-az acr build -r "$ACR" -t "leaderboard:$TAG" --platform linux/amd64 "$ROOT"
+IMAGE="$ACR_SERVER/leaderboard:$TAG"
+if [ "$BUILD" = acr ]; then
+  echo "==> Building $IMAGE in ACR (remote build, linux/amd64)"
+  az acr build -r "$ACR" -t "leaderboard:$TAG" --platform linux/amd64 "$ROOT"
+else
+  echo "==> Building $IMAGE locally with $(basename "$ENGINE") (linux/amd64)"
+  "$ENGINE" build --platform linux/amd64 -t "$IMAGE" "$ROOT"
+
+  echo "==> Pushing to $ACR_SERVER"
+  # A short-lived token for your az login; works with docker and podman
+  # (plain `az acr login` needs the docker CLI).
+  az acr login -n "$ACR" --expose-token --output tsv --query accessToken |
+    "$ENGINE" login "$ACR_SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin >/dev/null
+  "$ENGINE" push "$IMAGE"
+fi
 
 echo "==> Namespace and secrets"
 kubectl apply -f "$ROOT/deploy/k8s/base/namespace.yaml"

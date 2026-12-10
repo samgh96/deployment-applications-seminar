@@ -164,7 +164,9 @@ cd ../..
 ./scripts/deploy_azure.sh
 ```
 
-`scripts/deploy_azure.sh` builds the image in ACR and stores the Redis access
+`scripts/deploy_azure.sh` builds the image locally with docker or podman and
+pushes it to ACR (`BUILD=acr` builds it in Azure with ACR Tasks instead,
+which Azure for Students subscriptions don't allow). It stores the Redis access
 key in the `leaderboard-secrets` Secret (`REDIS_PASSWORD`). It then writes a
 kustomize overlay that sets `REDIS_URL` (`rediss://<cache>:10000`) and
 `ALLOWED_ORIGINS`, and applies it.
