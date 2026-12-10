@@ -1,11 +1,13 @@
-# Leaderboard — Node.js + React + Redis example
+# Leaderboard — Elixir/Phoenix + React + Redis example
 
 A small leaderboard app. It stores real-time leaderboards in Redis sorted sets
-and pushes every change to connected clients over WebSockets.
+and pushes every change to connected clients over Phoenix Channels.
 
-- **Server** (`server/`): Node.js with Express (HTTP API), `ws` (WebSocket),
-  and `ioredis`.
-- **Web UI** (`web/`): React, built with Vite and served by the Node server.
+- **Backend** (`lib/`): Elixir with Phoenix (JSON API and Channels), Bandit,
+  and Redix. `Phoenix.PubSub` runs over Redis (`phoenix_pubsub_redis`), so
+  every replica sees every update without Erlang clustering.
+- **Web UI** (`web/`): React, built with Vite into `priv/static` and served
+  by Phoenix. It talks to the channel with the official `phoenix` npm client.
 - **Redis**: Azure Cache for Redis in production (`deploy/terraform`), and a
   local Redis 6.0 container in development.
 
@@ -13,23 +15,24 @@ and pushes every change to connected clients over WebSockets.
 
 ```bash
 docker compose up -d redis    # Redis 6.0 on localhost:6379
-npm install
-npm run dev                   # API + WebSocket on :4000, UI with hot reload on http://localhost:5173
-npm test                      # needs Redis running (uses DB 15)
+mix setup                     # mix deps.get + npm install
+mix phx.server                # API + channels on :4000
+npm run dev                   # in a second terminal: UI with hot reload on http://localhost:5173
+mix test                      # needs Redis running (uses DB 15)
 ```
 
-For a production-style run, `npm run build && npm start` serves everything
-on http://localhost:4000.
+For a production-style run, `npm run build` writes the UI to `priv/static`,
+and then `mix phx.server` serves everything on http://localhost:4000.
 
-Environment variables:
+Environment variables (read at runtime by `config/runtime.exs`):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `4000` | HTTP port |
-| `REDIS_URL` | `redis://localhost:6379` | `redis://` or, for TLS, `rediss://host:6380/0` |
+| `PORT` | `4000` | HTTP port (prod; dev uses 4000, test 4002) |
+| `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or, for TLS, `rediss://host:6380/0` |
 | `REDIS_PASSWORD` | – | Overrides the password in `REDIS_URL` (the Azure access key) |
-| `ALLOWED_ORIGINS` | any | Comma-separated origins allowed to open the WebSocket |
-| `STATIC_DIR` | `./dist` | Built React app |
+| `ALLOWED_ORIGINS` | any | Comma-separated origins allowed to open the socket |
+| `PHX_SERVER` | – | Starts the HTTP listener in a release (`bin/server` sets it) |
 
 ## Run it in Docker
 
@@ -37,12 +40,15 @@ Environment variables:
 docker compose up --build     # app on http://localhost:4000, Redis alongside
 ```
 
+The Dockerfile builds the React app with Node, compiles the Elixir release
+with it in `priv/static`, and ships only the release on slim Debian.
+
 ## Web UI
 
 Open http://localhost:4000 for the `global` board, or
 http://localhost:4000/leaderboards/<board> for any other. The page updates
 live whenever scores change, whether the change comes from the page, the JSON
-API, or the socket. You can add points and remove players from the page.
+API, or the channel. You can add points and remove players from the page.
 
 ## HTTP API
 
@@ -75,46 +81,50 @@ Errors come back as `{"errors": {"detail": "..."}}` with 400 (bad/missing
 params), 404, 422 (invalid names or scores) or 503 (Redis unavailable).
 `scripts/api_test.sh` runs a curl test suite against a running server.
 
-## Real-time updates (WebSocket)
+## Real-time updates (Phoenix Channels)
 
-Connect to `ws://localhost:4000/socket` and exchange JSON frames. Join
-`leaderboard:<board>`. The join reply is the current top N. After that, every
-change is pushed to all subscribers, whether it came through the HTTP API or
-the socket, and whichever replica handled it.
+Connect a Phoenix socket to `/socket` and join `leaderboard:<board>`. The
+join reply is the current top N. After that, every change is pushed to all
+subscribers, whether it came through the HTTP API or the channel, and
+whichever replica handled it.
 
 ```js
-const ws = new WebSocket("ws://localhost:4000/socket");
-let ref = 0;
-const send = (event, payload = {}) =>
-  ws.send(JSON.stringify({ ref: ++ref, topic: "leaderboard:global", event, payload }));
+import { Socket } from "phoenix";
 
-ws.onopen = () => {
-  send("join", { limit: 10 });                     // reply: current top 10
-  send("add_score", { player: "carol", points: 15 }); // reply: carol's new entry
-  send("get_top", { limit: 3 });                   // reply: a page of the board
-};
+const socket = new Socket("/socket");   // or "ws://localhost:4000/socket" outside the browser
+socket.connect();
 
-ws.onmessage = ({ data }) => {
-  const msg = JSON.parse(data);
-  if (msg.event === "reply") console.log(msg.ref, msg.status, msg.response); // status: ok | error
-  else console.log(msg.event, msg.payload); // score_updated | player_removed | board_cleared
-};
+const channel = socket.channel("leaderboard:global", { limit: 10 });
+channel.on("score_updated", (p) => console.log("score_updated", p));   // {board, player, score, rank}
+channel.on("player_removed", (p) => console.log("player_removed", p)); // {board, player}
+channel.on("board_cleared", (p) => console.log("board_cleared", p));   // {board}
+
+channel.join().receive("ok", (top) => console.log("top 10", top));
+
+channel.push("add_score", { player: "carol", points: 15 })
+  .receive("ok", (entry) => console.log(entry))
+  .receive("error", ({ reason }) => console.error(reason));
+
+channel.push("get_top", { limit: 3, offset: 0 }).receive("ok", (page) => console.log(page));
 ```
 
-`web/src/socket.js` is a small client with reconnect/re-join that the React app uses.
+`web/src/socket.js` wraps this for the React app. The Phoenix client
+reconnects, re-joins and sends a heartbeat every 30 s, which also keeps
+idle connections from being cut by the Azure load balancer.
 
 ## How it works
 
-- **Storage** (`server/board.js`): each board is a sorted set at
+- **Storage** (`lib/leaderboard/board.ex`): each board is a sorted set at
   `lb:board:<name>`. `ZINCRBY` adds points, `ZADD` sets a score,
   `ZREVRANGE … WITHSCORES` reads the top, `ZREVRANK`/`ZSCORE` look up a
   player, `ZREM`/`DEL` delete. Writes run in `MULTI/EXEC` together with the
   rank lookup so the returned rank matches the write.
-- **Broadcasts**: every mutation is `PUBLISH`ed on the Redis channel
-  `lb:events`. Each server instance subscribes to it
-  (`server/realtime.js`) and forwards events to its WebSocket clients that
-  joined that board. Redis therefore fans updates out across all replicas, and
-  the replicas don't need to know about each other.
+- **Broadcasts**: every mutation is broadcast on `Leaderboard.PubSub` under
+  the board's topic, and `LeaderboardWeb.LeaderboardChannel` pushes it to its
+  client. PubSub uses the Redis adapter, so the broadcast is `PUBLISH`ed to
+  Redis and every replica delivers it to its own channels. The replicas
+  don't need to know about each other, so there is no Erlang distribution
+  (`RELEASE_DISTRIBUTION=none`), no EPMD and no cookie.
 - **Scores** are integers within ±2^53 because Redis stores sorted-set
   scores as doubles. Ties are ordered by player name (Redis's rule).
 - **Redis 6.0 compatible**: Azure Cache for Redis runs Redis 6.0, so the app
@@ -145,9 +155,9 @@ key in the `leaderboard-secrets` Secret (`REDIS_PASSWORD`). It then writes a
 kustomize overlay that sets `REDIS_URL` (`rediss://<cache>:6380/0`) and
 `ALLOWED_ORIGINS`, and applies it.
 
-Upgrading a cluster that ran the earlier Phoenix version? `kubectl apply` does
-not remove the old in-cluster Redis and the Erlang clustering resources, so
-delete them yourself. Existing scores in that Redis are not migrated.
+Upgrading a cluster that ran the earlier version with in-cluster Redis and
+Erlang clustering? `kubectl apply` does not remove those resources, so delete
+them yourself. Existing scores in that Redis are not migrated.
 
 ```bash
 kubectl -n leaderboard delete statefulset/redis service/redis service/leaderboard-headless \
