@@ -27,7 +27,7 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
-        # The "node" user in the official Node.js image.
+        # The "app" user created in the Dockerfile.
         runAsUser: 1000
         runAsGroup: 1000
         seccompProfile:
@@ -68,9 +68,9 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 128Mi
-            limits:
               memory: 256Mi
+            limits:
+              memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

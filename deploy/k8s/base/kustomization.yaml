@@ -14,7 +14,6 @@ resources:
 configMapGenerator:
   - name: leaderboard-config
     literals:
-      - NODE_ENV=production
       - PORT=4000
       - REDIS_URL=redis://localhost:6379/0
 
