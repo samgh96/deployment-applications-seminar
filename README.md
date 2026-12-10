@@ -132,15 +132,27 @@ idle connections from being cut by the Azure load balancer.
 
 ## Deploy to Azure
 
-`deploy/terraform` creates a resource group, VNet, ACR, AKS, and an
-**Azure Cache for Redis** instance:
+`deploy/terraform` creates the cheapest setup that runs the app, sized for an
+Azure for Students subscription:
 
-- Standard C1 by default (`redis_sku_name`, `redis_capacity`).
-- TLS only (port 6380, TLS ≥ 1.2).
-- `maxmemory-policy noeviction`, so leaderboards are never evicted.
-- Reachable only through a private endpoint in the VNet. Public network access
-  is disabled, and a `privatelink.redis.cache.windows.net` DNS zone makes the
-  cache hostname resolve to the private IP inside AKS.
+- **AKS** on the Free tier with one `Standard_B2als_v2` node (2 vCPUs, 4 GB,
+  the cheapest size AKS accepts), a 30 GB OS disk and no autoscaler. Both app
+  replicas share the node. No Container Insights / Log Analytics, since logs
+  are billed per GB (`kubectl logs` still works).
+- **ACR** Basic.
+- **Azure Cache for Redis** Basic C0 (250 MB, single node, no SLA, no
+  persistence) on Redis 6.0, TLS only (port 6380, TLS ≥ 1.2) and
+  `maxmemory-policy noeviction`, so leaderboards are never evicted.
+- **No private endpoint** (it would cost more than the C0 cache). Redis uses
+  its public endpoint, but its firewall admits only the cluster's fixed egress
+  IP (`terraform output egress_ip`). Add your own IP to
+  `redis_extra_allowed_ips` to reach it with `redis-cli`.
+- **Region** `spaincentral`: Azure for Students only allows a few regions
+  (`az policy assignment list` shows them), and `westeurope` isn't one.
+
+Everything is a variable. For a sturdier setup, raise `node_vm_size`,
+`node_count`, `redis_sku_name` (`Standard` adds a replica) and
+`redis_capacity`.
 
 ```bash
 cd deploy/terraform
@@ -175,9 +187,13 @@ kubectl -n leaderboard delete statefulset/redis service/redis service/leaderboar
 
 Notes:
 
-- **Durability**: Basic/Standard caches have no persistence. A Standard cache
-  survives a node failure thanks to its replica, but a full outage loses
-  data. Use Premium with RDB/AOF persistence if the scores matter.
+- **Durability**: the Basic cache has no replica and no persistence, so a
+  restart or patch of the cache loses the scores. Standard adds a replica;
+  Premium adds RDB/AOF persistence.
+- **Cost**: the node, the Redis cache, the load balancer (billed per rule)
+  and two public IPs account for most of the bill. `az aks stop -g <rg> -n
+  <cluster>` stops paying for the node between sessions, and
+  `terraform destroy` removes everything.
 - **Retirement**: Microsoft has announced the retirement of Azure Cache for
   Redis in favour of Azure Managed Redis (`azurerm_managed_redis`). The app
   works unchanged with either, since both expose a TLS Redis endpoint.

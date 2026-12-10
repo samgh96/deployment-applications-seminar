@@ -1,10 +1,11 @@
 # Copy to terraform.tfvars (git-ignored) and adjust.
 subscription_id = "00000000-0000-0000-0000-000000000000"
-location        = "westeurope"
-environment     = "dev"
-aks_sku_tier    = "Free"
-node_vm_size    = "Standard_D2s_v5"
-node_min_count  = 2
-node_max_count  = 4
-redis_sku_name  = "Standard"
-redis_capacity  = 1
+location             = "spaincentral"
+environment          = "dev"
+aks_sku_tier         = "Free"
+node_vm_size         = "Standard_B2als_v2"
+node_count           = 1
+node_os_disk_size_gb = 30
+redis_sku_name       = "Basic"
+redis_capacity       = 0
+# redis_extra_allowed_ips = ["203.0.113.7"]  # your IP, for redis-cli debugging

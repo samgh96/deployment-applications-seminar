@@ -28,17 +28,6 @@ resource "azurerm_resource_group" "main" {
   tags     = local.tags
 }
 
-# ---------------------------------------------------------------- Monitoring
-
-resource "azurerm_log_analytics_workspace" "main" {
-  name                = "log-${local.name}-${local.suffix}"
-  location            = azurerm_resource_group.main.location
-  resource_group_name = azurerm_resource_group.main.name
-  sku                 = "PerGB2018"
-  retention_in_days   = 30
-  tags                = local.tags
-}
-
 # ---------------------------------------------------------------- Network
 
 resource "azurerm_virtual_network" "main" {
@@ -56,12 +45,15 @@ resource "azurerm_subnet" "aks" {
   address_prefixes     = [var.aks_subnet_prefix]
 }
 
-# Private endpoints (Azure Cache for Redis) get their IPs from here.
-resource "azurerm_subnet" "private_endpoints" {
-  name                 = "snet-private-endpoints"
-  resource_group_name  = azurerm_resource_group.main.name
-  virtual_network_name = azurerm_virtual_network.main.name
-  address_prefixes     = [var.private_endpoint_subnet_prefix]
+# Fixed outbound IP for the cluster. Azure Cache for Redis has no private
+# endpoint (to save its hourly cost), so its firewall admits only this IP.
+resource "azurerm_public_ip" "egress" {
+  name                = "pip-egress-${local.name}"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  allocation_method   = "Static"
+  sku                 = "Standard"
+  tags                = local.tags
 }
 
 # ---------------------------------------------------------------- Registry
@@ -70,9 +62,10 @@ resource "azurerm_container_registry" "main" {
   name                = "acr${replace(var.prefix, "-", "")}${var.environment}${local.suffix}"
   location            = azurerm_resource_group.main.location
   resource_group_name = azurerm_resource_group.main.name
-  sku                 = "Standard"
-  admin_enabled       = false
-  tags                = local.tags
+  # Basic: the cheapest tier (10 GB of storage), plenty for one image.
+  sku           = "Basic"
+  admin_enabled = false
+  tags          = local.tags
 }
 
 # ---------------------------------------------------------------- AKS
@@ -88,6 +81,13 @@ resource "azurerm_user_assigned_identity" "aks" {
 
 resource "azurerm_role_assignment" "aks_network" {
   scope                = azurerm_virtual_network.main.id
+  role_definition_name = "Network Contributor"
+  principal_id         = azurerm_user_assigned_identity.aks.principal_id
+}
+
+# The cluster attaches the egress IP to its load balancer.
+resource "azurerm_role_assignment" "aks_egress_ip" {
+  scope                = azurerm_public_ip.egress.id
   role_definition_name = "Network Contributor"
   principal_id         = azurerm_user_assigned_identity.aks.principal_id
 }
@@ -108,18 +108,21 @@ resource "azurerm_kubernetes_cluster" "main" {
   oidc_issuer_enabled       = true
   workload_identity_enabled = true
 
+  # One small burstable node, no autoscaler. The app's replicas share it.
   default_node_pool {
     name                        = "system"
     vm_size                     = var.node_vm_size
+    node_count                  = var.node_count
     vnet_subnet_id              = azurerm_subnet.aks.id
-    zones                       = var.availability_zones
-    auto_scaling_enabled        = true
-    min_count                   = var.node_min_count
-    max_count                   = var.node_max_count
+    zones                       = length(var.availability_zones) > 0 ? var.availability_zones : null
     temporary_name_for_rotation = "tmpsystem"
 
+    # The default is a 128 GB Premium SSD; 30 GB is enough for the node.
+    os_disk_size_gb = var.node_os_disk_size_gb
+
     upgrade_settings {
-      max_surge = "33%"
+      # Upgrades briefly add one extra node, then remove it.
+      max_surge = "1"
     }
   }
 
@@ -137,21 +140,21 @@ resource "azurerm_kubernetes_cluster" "main" {
     pod_cidr            = "192.168.0.0/16"
     service_cidr        = "10.0.0.0/16"
     dns_service_ip      = "10.0.0.10"
+
+    load_balancer_profile {
+      outbound_ip_address_ids = [azurerm_public_ip.egress.id]
+    }
   }
 
-  oms_agent {
-    log_analytics_workspace_id      = azurerm_log_analytics_workspace.main.id
-    msi_auth_for_monitoring_enabled = true
-  }
+  # No Container Insights / Log Analytics: log ingestion is billed per GB.
+  # `kubectl logs` still works.
 
   tags = local.tags
 
-  lifecycle {
-    # The autoscaler owns the node count.
-    ignore_changes = [default_node_pool[0].node_count]
-  }
-
-  depends_on = [azurerm_role_assignment.aks_network]
+  depends_on = [
+    azurerm_role_assignment.aks_network,
+    azurerm_role_assignment.aks_egress_ip,
+  ]
 }
 
 # Let the nodes pull images from the registry without credentials.
@@ -167,9 +170,11 @@ resource "azurerm_role_assignment" "acr_pull" {
 # Azure Cache for Redis holds the leaderboards (sorted sets) and carries the
 # Pub/Sub messages that fan score updates out to every app replica.
 #
-# It is reachable only through a private endpoint in the VNet: the AKS nodes
-# resolve <name>.redis.cache.windows.net to the endpoint's private IP via the
-# privatelink DNS zone below. Only TLS (port 6380) is enabled.
+# Basic C0 by default: the cheapest cache (250 MB, single node, no SLA, no
+# persistence). It uses the public endpoint, TLS only (port 6380) and the
+# access key, and its firewall admits only the cluster's egress IP plus
+# var.redis_extra_allowed_ips. (A private endpoint would keep it off the
+# internet entirely, but costs more than the C0 cache itself.)
 
 resource "azurerm_redis_cache" "main" {
   name                = "redis-${local.name}-${local.suffix}"
@@ -184,10 +189,7 @@ resource "azurerm_redis_cache" "main" {
   redis_version                 = "6"
   minimum_tls_version           = "1.2"
   non_ssl_port_enabled          = false
-  public_network_access_enabled = var.redis_public_network_access_enabled
-
-  # Zone redundancy is a Premium feature.
-  zones = var.redis_sku_name == "Premium" ? var.availability_zones : null
+  public_network_access_enabled = true
 
   redis_configuration {
     # Leaderboards are the source of truth, not a cache: never evict keys.
@@ -198,38 +200,21 @@ resource "azurerm_redis_cache" "main" {
   tags = local.tags
 }
 
-resource "azurerm_private_dns_zone" "redis" {
-  name                = "privatelink.redis.cache.windows.net"
+# With at least one rule, the cache rejects every other client IP.
+resource "azurerm_redis_firewall_rule" "aks" {
+  name                = "aks_egress"
+  redis_cache_name    = azurerm_redis_cache.main.name
   resource_group_name = azurerm_resource_group.main.name
-  tags                = local.tags
+  start_ip            = azurerm_public_ip.egress.ip_address
+  end_ip              = azurerm_public_ip.egress.ip_address
 }
 
-resource "azurerm_private_dns_zone_virtual_network_link" "redis" {
-  name                  = "redis-${local.name}"
-  resource_group_name   = azurerm_resource_group.main.name
-  private_dns_zone_name = azurerm_private_dns_zone.redis.name
-  virtual_network_id    = azurerm_virtual_network.main.id
-  registration_enabled  = false
-  tags                  = local.tags
-}
+resource "azurerm_redis_firewall_rule" "extra" {
+  for_each = toset(var.redis_extra_allowed_ips)
 
-resource "azurerm_private_endpoint" "redis" {
-  name                = "pe-redis-${local.name}"
-  location            = azurerm_resource_group.main.location
+  name                = "extra_${replace(each.value, ".", "_")}"
+  redis_cache_name    = azurerm_redis_cache.main.name
   resource_group_name = azurerm_resource_group.main.name
-  subnet_id           = azurerm_subnet.private_endpoints.id
-
-  private_service_connection {
-    name                           = "psc-redis-${local.name}"
-    private_connection_resource_id = azurerm_redis_cache.main.id
-    subresource_names              = ["redisCache"]
-    is_manual_connection           = false
-  }
-
-  private_dns_zone_group {
-    name                 = "redis"
-    private_dns_zone_ids = [azurerm_private_dns_zone.redis.id]
-  }
-
-  tags = local.tags
+  start_ip            = each.value
+  end_ip              = each.value
 }

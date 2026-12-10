@@ -42,3 +42,8 @@ output "redis_password" {
   value       = azurerm_redis_cache.main.primary_access_key
   sensitive   = true
 }
+
+output "egress_ip" {
+  description = "Fixed outbound IP of the cluster; the only client IP the Redis firewall admits by default."
+  value       = azurerm_public_ip.egress.ip_address
+}

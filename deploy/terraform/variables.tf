@@ -27,9 +27,9 @@ variable "environment" {
 }
 
 variable "location" {
-  description = "Azure region in short form, e.g. westeurope, eastus2, swedencentral."
+  description = "Azure region in short form. Azure for Students subscriptions only allow a few (check with `az policy assignment list`)."
   type        = string
-  default     = "westeurope"
+  default     = "spaincentral"
 }
 
 variable "kubernetes_version" {
@@ -50,27 +50,27 @@ variable "aks_sku_tier" {
 }
 
 variable "node_vm_size" {
-  description = "VM size for the node pool."
+  description = "VM size for the single node. AKS needs at least 2 vCPUs and 4 GB of memory; B2als_v2 is the cheapest such size."
   type        = string
-  default     = "Standard_D2s_v5"
+  default     = "Standard_B2als_v2"
 }
 
-variable "node_min_count" {
-  description = "Minimum nodes for the cluster autoscaler."
+variable "node_count" {
+  description = "Number of nodes (no autoscaler)."
   type        = number
-  default     = 2
+  default     = 1
 }
 
-variable "node_max_count" {
-  description = "Maximum nodes for the cluster autoscaler."
+variable "node_os_disk_size_gb" {
+  description = "OS disk size of each node in GB (the AKS default is 128)."
   type        = number
-  default     = 4
+  default     = 30
 }
 
 variable "availability_zones" {
-  description = "Zones for the node pool. Use [] in regions without availability zones."
+  description = "Zones for the node pool. [] (the default) lets Azure place the node anywhere."
   type        = list(string)
-  default     = ["1", "2", "3"]
+  default     = []
 }
 
 variable "vnet_address_space" {
@@ -85,16 +85,10 @@ variable "aks_subnet_prefix" {
   default     = "10.10.0.0/20"
 }
 
-variable "private_endpoint_subnet_prefix" {
-  description = "Subnet for private endpoints (Azure Cache for Redis)."
-  type        = string
-  default     = "10.10.16.0/24"
-}
-
 variable "redis_sku_name" {
   description = "Azure Cache for Redis tier: Basic (single node, no SLA), Standard (primary/replica) or Premium (zones, persistence)."
   type        = string
-  default     = "Standard"
+  default     = "Basic"
 
   validation {
     condition     = contains(["Basic", "Standard", "Premium"], var.redis_sku_name)
@@ -105,13 +99,13 @@ variable "redis_sku_name" {
 variable "redis_capacity" {
   description = "Cache size within the tier: 0-6 for Basic/Standard (C0 = 250 MB, C1 = 1 GB, ...), 1-5 for Premium (P1 = 6 GB, ...)."
   type        = number
-  default     = 1
+  default     = 0
 }
 
-variable "redis_public_network_access_enabled" {
-  description = "Allow access over the public internet in addition to the private endpoint. Keep false outside of debugging."
-  type        = bool
-  default     = false
+variable "redis_extra_allowed_ips" {
+  description = "Extra public IPs allowed through the Redis firewall besides the cluster (e.g. your own, for redis-cli debugging)."
+  type        = list(string)
+  default     = []
 }
 
 variable "tags" {
