@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Build the image in ACR and deploy the app to the AKS cluster created by
-# infra/terraform. Run from anywhere after `terraform apply`.
+# deploy/terraform (which also creates the Azure Cache for Redis instance).
+# Run from anywhere after `terraform apply`.
 #
 #   ./scripts/deploy_azure.sh              # tag = git short SHA (or timestamp)
 #   TAG=v1.2.0 ./scripts/deploy_azure.sh
@@ -11,15 +12,14 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-TF_DIR="$ROOT/infra/terraform"
-OVERLAY="$ROOT/k8s/overlays/azure"
+TF_DIR="$ROOT/deploy/terraform"
+OVERLAY="$ROOT/deploy/k8s/overlays/azure"
 NAMESPACE=leaderboard
 TAG="${TAG:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
 
 for cmd in az terraform kubectl; do
   command -v "$cmd" >/dev/null || { echo "error: '$cmd' is required" >&2; exit 1; }
 done
-[ -f "$ROOT/Dockerfile" ] || { echo "error: no Dockerfile; run 'mix phx.gen.release --docker' first" >&2; exit 1; }
 
 tf() { terraform -chdir="$TF_DIR" output -raw "$1"; }
 
@@ -29,6 +29,7 @@ ACR=$(tf acr_name)
 ACR_SERVER=$(tf acr_login_server)
 DNS_LABEL=$(tf dns_label)
 FQDN=$(tf app_fqdn)
+REDIS_URL=$(tf redis_url)
 
 echo "==> Cluster credentials ($AKS)"
 az aks get-credentials -g "$RG" -n "$AKS" --overwrite-existing >/dev/null
@@ -37,10 +38,8 @@ echo "==> Building leaderboard:$TAG in $ACR (remote build, linux/amd64)"
 az acr build -r "$ACR" -t "leaderboard:$TAG" --platform linux/amd64 "$ROOT"
 
 echo "==> Namespace and secrets"
-kubectl apply -f "$ROOT/k8s/base/namespace.yaml"
+kubectl apply -f "$ROOT/deploy/k8s/base/namespace.yaml"
 kubectl -n "$NAMESPACE" create secret generic leaderboard-secrets \
-  --from-literal=SECRET_KEY_BASE="$(tf secret_key_base)" \
-  --from-literal=RELEASE_COOKIE="$(tf release_cookie)" \
   --from-literal=REDIS_PASSWORD="$(tf redis_password)" \
   --dry-run=client -o yaml | kubectl apply -f -
 
@@ -60,7 +59,8 @@ configMapGenerator:
   - name: leaderboard-config
     behavior: merge
     literals:
-      - PHX_HOST=${FQDN}
+      - REDIS_URL=${REDIS_URL}
+      - ALLOWED_ORIGINS=http://${FQDN}
 patches:
   - target:
       kind: Service
@@ -73,7 +73,6 @@ YAML
 
 echo "==> Applying manifests"
 kubectl apply -k "$OVERLAY"
-kubectl -n "$NAMESPACE" rollout status statefulset/redis --timeout=5m
 kubectl -n "$NAMESPACE" rollout status deployment/leaderboard --timeout=5m
 
 echo

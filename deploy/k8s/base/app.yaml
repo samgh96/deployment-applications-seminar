@@ -27,9 +27,9 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
-        # "nobody" in the Debian image from `mix phx.gen.release --docker`.
-        runAsUser: 65534
-        runAsGroup: 65534
+        # The "node" user in the official Node.js image.
+        runAsUser: 1000
+        runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       topologySpreadConstraints:
@@ -58,37 +58,19 @@ spec:
             - configMapRef:
                 name: leaderboard-config
           env:
-            # Erlang node name leaderboard@<pod IP>; DNSCluster connects to
-            # the other pods by the IPs behind the headless service.
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-            - name: RELEASE_NODE
-              value: leaderboard@$(POD_IP)
-            - name: RELEASE_COOKIE
-              valueFrom:
-                secretKeyRef:
-                  name: leaderboard-secrets
-                  key: RELEASE_COOKIE
-            - name: SECRET_KEY_BASE
-              valueFrom:
-                secretKeyRef:
-                  name: leaderboard-secrets
-                  key: SECRET_KEY_BASE
+            # Access key of Azure Cache for Redis. REDIS_URL (the cache's
+            # rediss:// address) comes from the config map.
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: leaderboard-secrets
                   key: REDIS_PASSWORD
-            - name: REDIS_URL
-              value: redis://:$(REDIS_PASSWORD)@redis:6379/0
           resources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 128Mi
             limits:
-              memory: 512Mi
+              memory: 256Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -141,24 +123,6 @@ spec:
     - name: http
       port: 80
       targetPort: http
----
-# Headless service: DNS returns every pod IP, which DNSCluster uses to
-# connect the Erlang nodes so Phoenix.PubSub spans all replicas.
-apiVersion: v1
-kind: Service
-metadata:
-  name: leaderboard-headless
-  labels:
-    app.kubernetes.io/name: leaderboard
-spec:
-  clusterIP: None
-  publishNotReadyAddresses: true
-  selector:
-    app.kubernetes.io/name: leaderboard
-    app.kubernetes.io/component: web
-  ports:
-    - name: epmd
-      port: 4369
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
