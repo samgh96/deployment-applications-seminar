@@ -2,7 +2,7 @@
 # version is used here.
 services:
   redis:
-    image: redis:7.4-alpine
+    image: docker.io/library/redis:7.4-alpine
     ports:
       - "6379:6379"
     command: ["redis-server", "--appendonly", "yes"]
