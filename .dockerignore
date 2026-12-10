@@ -1,9 +1,12 @@
 .git
 .dockerignore
 Dockerfile
+_build
+deps
 node_modules
-dist
+priv/static
 test
 deploy
 scripts
 *.md
+erl_crash.dump
