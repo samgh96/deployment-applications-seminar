@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (git-ignored) and adjust.
+subscription_id = "00000000-0000-0000-0000-000000000000"
+location        = "westeurope"
+environment     = "dev"
+aks_sku_tier    = "Free"
+node_vm_size    = "Standard_D2s_v5"
+node_min_count  = 2
+node_max_count  = 4
+redis_sku_name  = "Standard"
+redis_capacity  = 1

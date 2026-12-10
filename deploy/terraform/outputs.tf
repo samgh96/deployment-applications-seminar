@@ -28,17 +28,17 @@ output "get_credentials_command" {
   value = "az aks get-credentials -g ${azurerm_resource_group.main.name} -n ${azurerm_kubernetes_cluster.main.name}"
 }
 
-output "secret_key_base" {
-  value     = random_password.secret_key_base.result
-  sensitive = true
+output "redis_hostname" {
+  value = azurerm_redis_cache.main.hostname
 }
 
-output "release_cookie" {
-  value     = random_password.release_cookie.result
-  sensitive = true
+output "redis_url" {
+  description = "REDIS_URL for the app (TLS, database 0). The password is passed separately as REDIS_PASSWORD."
+  value       = "rediss://${azurerm_redis_cache.main.hostname}:${azurerm_redis_cache.main.ssl_port}/0"
 }
 
 output "redis_password" {
-  value     = random_password.redis.result
-  sensitive = true
+  description = "Primary access key of the Azure Cache for Redis instance."
+  value       = azurerm_redis_cache.main.primary_access_key
+  sensitive   = true
 }

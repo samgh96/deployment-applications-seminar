@@ -56,6 +56,14 @@ resource "azurerm_subnet" "aks" {
   address_prefixes     = [var.aks_subnet_prefix]
 }
 
+# Private endpoints (Azure Cache for Redis) get their IPs from here.
+resource "azurerm_subnet" "private_endpoints" {
+  name                 = "snet-private-endpoints"
+  resource_group_name  = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes     = [var.private_endpoint_subnet_prefix]
+}
+
 # ---------------------------------------------------------------- Registry
 
 resource "azurerm_container_registry" "main" {
@@ -154,24 +162,74 @@ resource "azurerm_role_assignment" "acr_pull" {
   skip_service_principal_aad_check = true
 }
 
-# ---------------------------------------------------------------- App secrets
+# ---------------------------------------------------------------- Redis
 #
-# Generated here so every environment gets its own values. They are stored
-# in Terraform state, so keep state in a protected remote backend.
-# scripts/deploy_azure.sh copies them into a Kubernetes Secret.
+# Azure Cache for Redis holds the leaderboards (sorted sets) and carries the
+# Pub/Sub messages that fan score updates out to every app replica.
+#
+# It is reachable only through a private endpoint in the VNet: the AKS nodes
+# resolve <name>.redis.cache.windows.net to the endpoint's private IP via the
+# privatelink DNS zone below. Only TLS (port 6380) is enabled.
 
-resource "random_password" "secret_key_base" {
-  length  = 64
-  special = false
+resource "azurerm_redis_cache" "main" {
+  name                = "redis-${local.name}-${local.suffix}"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+
+  sku_name = var.redis_sku_name
+  family   = var.redis_sku_name == "Premium" ? "P" : "C"
+  capacity = var.redis_capacity
+
+  # "6" is Redis 6.0 (no `ZRANGE … REV`; the app uses ZREVRANGE instead).
+  redis_version                 = "6"
+  minimum_tls_version           = "1.2"
+  non_ssl_port_enabled          = false
+  public_network_access_enabled = var.redis_public_network_access_enabled
+
+  # Zone redundancy is a Premium feature.
+  zones = var.redis_sku_name == "Premium" ? var.availability_zones : null
+
+  redis_configuration {
+    # Leaderboards are the source of truth, not a cache: never evict keys.
+    # When memory runs out writes fail (the API returns 503) instead.
+    maxmemory_policy = "noeviction"
+  }
+
+  tags = local.tags
 }
 
-resource "random_password" "release_cookie" {
-  length  = 40
-  special = false
+resource "azurerm_private_dns_zone" "redis" {
+  name                = "privatelink.redis.cache.windows.net"
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
 }
 
-# No special characters: the password is embedded in REDIS_URL.
-resource "random_password" "redis" {
-  length  = 32
-  special = false
+resource "azurerm_private_dns_zone_virtual_network_link" "redis" {
+  name                  = "redis-${local.name}"
+  resource_group_name   = azurerm_resource_group.main.name
+  private_dns_zone_name = azurerm_private_dns_zone.redis.name
+  virtual_network_id    = azurerm_virtual_network.main.id
+  registration_enabled  = false
+  tags                  = local.tags
+}
+
+resource "azurerm_private_endpoint" "redis" {
+  name                = "pe-redis-${local.name}"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  subnet_id           = azurerm_subnet.private_endpoints.id
+
+  private_service_connection {
+    name                           = "psc-redis-${local.name}"
+    private_connection_resource_id = azurerm_redis_cache.main.id
+    subresource_names              = ["redisCache"]
+    is_manual_connection           = false
+  }
+
+  private_dns_zone_group {
+    name                 = "redis"
+    private_dns_zone_ids = [azurerm_private_dns_zone.redis.id]
+  }
+
+  tags = local.tags
 }

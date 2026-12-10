@@ -85,6 +85,35 @@ variable "aks_subnet_prefix" {
   default     = "10.10.0.0/20"
 }
 
+variable "private_endpoint_subnet_prefix" {
+  description = "Subnet for private endpoints (Azure Cache for Redis)."
+  type        = string
+  default     = "10.10.16.0/24"
+}
+
+variable "redis_sku_name" {
+  description = "Azure Cache for Redis tier: Basic (single node, no SLA), Standard (primary/replica) or Premium (zones, persistence)."
+  type        = string
+  default     = "Standard"
+
+  validation {
+    condition     = contains(["Basic", "Standard", "Premium"], var.redis_sku_name)
+    error_message = "redis_sku_name must be Basic, Standard or Premium."
+  }
+}
+
+variable "redis_capacity" {
+  description = "Cache size within the tier: 0-6 for Basic/Standard (C0 = 250 MB, C1 = 1 GB, ...), 1-5 for Premium (P1 = 6 GB, ...)."
+  type        = number
+  default     = 1
+}
+
+variable "redis_public_network_access_enabled" {
+  description = "Allow access over the public internet in addition to the private endpoint. Keep false outside of debugging."
+  type        = bool
+  default     = false
+}
+
 variable "tags" {
   description = "Extra tags for all resources."
   type        = map(string)
