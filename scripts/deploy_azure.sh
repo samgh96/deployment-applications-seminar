@@ -7,7 +7,11 @@
 #   ./scripts/deploy_azure.sh              # tag = git short SHA (or timestamp)
 #   TAG=v1.2.0 ./scripts/deploy_azure.sh
 #
-# Requires: az (logged in), terraform, kubectl.
+# Requires: az (logged in), terraform, kubectl (all in `nix develop`).
+#
+# Cluster credentials go to their own file, deploy/kubeconfig (git-ignored;
+# override with KUBECONFIG_FILE), and are never merged into ~/.kube/config.
+# Use it afterwards with: export KUBECONFIG=$PWD/deploy/kubeconfig
 
 set -euo pipefail
 
@@ -15,6 +19,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TF_DIR="$ROOT/deploy/terraform"
 OVERLAY="$ROOT/deploy/k8s/overlays/azure"
 NAMESPACE=leaderboard
+KUBECONFIG_FILE="${KUBECONFIG_FILE:-$ROOT/deploy/kubeconfig}"
+# Every kubectl call below uses only this file.
+export KUBECONFIG="$KUBECONFIG_FILE"
 TAG="${TAG:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
 
 for cmd in az terraform kubectl; do
@@ -31,8 +38,9 @@ DNS_LABEL=$(tf dns_label)
 FQDN=$(tf app_fqdn)
 REDIS_URL=$(tf redis_url)
 
-echo "==> Cluster credentials ($AKS)"
-az aks get-credentials -g "$RG" -n "$AKS" --overwrite-existing >/dev/null
+echo "==> Cluster credentials ($AKS) -> $KUBECONFIG_FILE"
+az aks get-credentials -g "$RG" -n "$AKS" --file "$KUBECONFIG_FILE" --overwrite-existing >/dev/null
+chmod 600 "$KUBECONFIG_FILE"
 
 echo "==> Building leaderboard:$TAG in $ACR (remote build, linux/amd64)"
 az acr build -r "$ACR" -t "leaderboard:$TAG" --platform linux/amd64 "$ROOT"
@@ -78,3 +86,4 @@ kubectl -n "$NAMESPACE" rollout status deployment/leaderboard --timeout=5m
 echo
 echo "Deployed leaderboard:$TAG"
 echo "App: http://${FQDN}  (DNS can take a minute or two the first time)"
+echo "kubectl: export KUBECONFIG=$KUBECONFIG_FILE"

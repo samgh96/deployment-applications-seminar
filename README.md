@@ -155,6 +155,15 @@ key in the `leaderboard-secrets` Secret (`REDIS_PASSWORD`). It then writes a
 kustomize overlay that sets `REDIS_URL` (`rediss://<cache>:6380/0`) and
 `ALLOWED_ORIGINS`, and applies it.
 
+The cluster credentials are written to `deploy/kubeconfig` (git-ignored, or
+the path in `KUBECONFIG_FILE`) and are not merged into `~/.kube/config`. To
+use `kubectl` afterwards:
+
+```bash
+export KUBECONFIG=$PWD/deploy/kubeconfig
+kubectl -n leaderboard get pods
+```
+
 Upgrading a cluster that ran the earlier version with in-cluster Redis and
 Erlang clustering? `kubectl apply` does not remove those resources, so delete
 them yourself. Existing scores in that Redis are not migrated.
