@@ -1,9 +1,9 @@
-// Live view of one leaderboard. It joins the board's WebSocket topic, so
-// changes made through the JSON API, the socket, or this page show up for
+// Live view of one leaderboard. It joins the board's Phoenix channel, so
+// changes made through the JSON API, the channel, or this page show up for
 // every open browser immediately.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Socket, socketUrl } from "./socket.js";
+import { Socket } from "./socket.js";
 
 const LIMIT = 25;
 
@@ -17,7 +17,7 @@ const playerUrl = (board, player) =>
 
 export default function App() {
   const [board, setBoard] = useState(() => boardFromPath(window.location.pathname));
-  const [socket] = useState(() => new Socket(socketUrl()));
+  const [socket] = useState(() => new Socket("/socket"));
   const [connected, setConnected] = useState(false);
 
   const [leaderboard, setLeaderboard] = useState(null);
@@ -79,7 +79,6 @@ export default function App() {
         setError(null);
       },
       onJoinError: (err) => {
-        if (err.message === "disconnected") return;
         setLeaderboard(null);
         setError(err.message);
       },
