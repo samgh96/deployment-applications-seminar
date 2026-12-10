@@ -1,5 +1,6 @@
+node_modules/
+dist/
+
+# Leftovers from the old Elixir build; safe to delete.
 /_build/
 /deps/
-/cover/
-erl_crash.dump
-*.ez
